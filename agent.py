@@ -39,11 +39,11 @@ COMMAND_TIMEOUT_SEC = 60
 # what the model suggests. Not exhaustive -- a blocklist is a floor, not a
 # guarantee. Treat anything destructive you care about as out of scope for
 # unattended execution.
-DANGEROUS_PATTERNS = [
+DANGEROUS_PATTERNS = [re.compile(p) for p in (
     r"\brm\s+-rf\s+/", r"\bsudo\b", r"\bmkfs\b", r"\bdd\s+if=",
     r"git\s+push\s+.*--force", r":\(\)\{.*\};:",  # fork bomb
     r"\bshutdown\b", r"\breboot\b", r"\bchmod\s+-R\s+777\s+/",
-]
+)]
 
 SYSTEM_PROMPT = """You are an autonomous coding agent working inside a single \
 project directory. You act in small steps. On EVERY turn, respond with \
@@ -90,7 +90,7 @@ def call_model(model: str, prompt: str) -> str:
 
 
 def is_dangerous(command: str) -> bool:
-    return any(re.search(p, command) for p in DANGEROUS_PATTERNS)
+    return any(p.search(command) for p in DANGEROUS_PATTERNS)
 
 
 def parse_action(text: str) -> dict:
@@ -99,11 +99,20 @@ def parse_action(text: str) -> dict:
 
     if action == "write_file":
         path_m = re.search(r"PATH:\s*(.+)", text)
+        # Preferred format: delimited with <<< >>>.
         content_m = re.search(r"CONTENT:\s*\n<<<\n(.*?)\n>>>", text, re.DOTALL)
+        content = content_m.group(1) if content_m else None
+        if content is None:
+            # Fallback: the model sometimes drops the <<< >>> delimiters
+            # under longer prompts and just puts the file body straight
+            # after "CONTENT:". Take everything to the end of the response
+            # rather than silently treating this as empty content.
+            fallback_m = re.search(r"CONTENT:\s*\n(.*)", text, re.DOTALL)
+            content = fallback_m.group(1).rstrip() if fallback_m else None
         return {
             "action": "write_file",
             "path": path_m.group(1).strip() if path_m else None,
-            "content": content_m.group(1) if content_m else "",
+            "content": content,
         }
     if action == "run_command":
         cmd_m = re.search(r"COMMAND:\s*(.+)", text)
@@ -130,15 +139,23 @@ def run_task(task: str, workdir: Path, model: str, max_steps: int) -> None:
 
         if parsed["action"] == "write_file":
             path = parsed["path"]
+            content = parsed.get("content")
             if not path:
                 print("[agent] model did not specify a PATH, skipping step")
+                continue
+            if not content or not content.strip():
+                # Refuse to write a file we have no real content for -- this is
+                # exactly the kind of silent failure the checklist exists to
+                # catch, so don't let it happen in the first place.
+                print(f"[agent] model gave no usable CONTENT for {path}, refusing to write an empty file")
+                history += f"\n(system) write_file for {path} had no parseable content. Resend the full file content after 'CONTENT:' (with or without <<< >>> delimiters).\n"
                 continue
             target = (workdir / path).resolve()
             if workdir.resolve() not in target.parents and target != workdir.resolve():
                 print(f"[agent] refusing to write outside project dir: {target}")
                 continue
             target.parent.mkdir(parents=True, exist_ok=True)
-            target.write_text(parsed["content"])
+            target.write_text(content)
             evidence.files_touched.append(str(target.relative_to(workdir.resolve())))
             print(f"[agent] wrote {target}")
             history += f"\n(system) wrote file {path}\n"
