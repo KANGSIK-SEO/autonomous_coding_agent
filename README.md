@@ -51,9 +51,41 @@ and refuses a small blocklist of destructive shell commands
 floor, not a guarantee; don't point it at anything you aren't prepared to
 review yourself.
 
+## Usage: verifying a repo (`verify_repo.py`)
+
+A second, separate tool: point it at any git URL and it cross-checks the
+repo with several local models for (1) README-vs-code mismatches, (2)
+internal logical contradictions, and (3) places the code could clearly be
+more efficient.
+
+```bash
+python verify_repo.py https://github.com/owner/repo
+```
+
+By default it asks six models, on the theory that disagreement between
+them is more useful than any one model's opinion:
+`gemma3:12b`, `llama3.2:3b`, `phi3:mini`, `mistral:7b`, `qwen2.5-coder:7b`,
+`deepseek-r1:8b` (pull each once with `ollama pull <model>`). Use a
+smaller set with `--models`:
+
+```bash
+python verify_repo.py https://github.com/owner/repo --models gemma3:12b,phi3:mini
+```
+
+The report lists each model's answer side by side per question. **Models
+agreeing is not proof they are right** — in testing, two or three of the
+six independently flagged the exact same lines as "contradictions" when
+they were not (e.g. reading "the README says it doesn't push to git" +
+"the code has no git-push code" as a mismatch, when that is actually
+consistent). Disagreement is the signal to look closer yourself; this
+tool only gathers evidence; see the three checklist questions above —
+they still apply here, there just isn't a `checklist.py` print for this
+script.
+
 ## What it does NOT do
 
 - It does not commit or push to git on its own.
 - It does not certify its own output as correct — see the checklist above.
 - It is not a framework. There is no plugin system, no config file format,
-  no multi-agent orchestration. Two files: `agent.py` and `checklist.py`.
+  no multi-agent orchestration. Three files: `agent.py`, `checklist.py`,
+  and `verify_repo.py`.
